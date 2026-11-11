@@ -243,6 +243,7 @@ export interface LcdConfig {
   mode: 'liquid' | 'temp' | 'image' | 'overlay'
   brightness: number
   orientation: 0 | 90 | 180 | 270
+  mount_rotation: 0 | 90 | 180 | 270
   temp_source: TempSource | null
   image: string | null
   show_cpu: boolean

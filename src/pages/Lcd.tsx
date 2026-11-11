@@ -15,6 +15,7 @@ const DEFAULT: LcdConfig = {
   mode: 'liquid',
   brightness: 80,
   orientation: 0,
+  mount_rotation: 0,
   temp_source: null,
   image: null,
   show_cpu: true,
@@ -33,8 +34,9 @@ export function Lcd({ live }: { live: Live }) {
 
   useEffect(() => {
     lcd.get().then((c) => {
-      setCfg(c)
-      setSaved(c)
+      const full = { ...DEFAULT, ...c }
+      setCfg(full)
+      setSaved(full)
     })
   }, [])
 
@@ -165,10 +167,24 @@ export function Lcd({ live }: { live: Live }) {
             <span className="muted small">Rotation</span>
             {([0, 90, 180, 270] as const).map((o) => (
               <button key={o} className={`chip ${cfg.orientation === o ? 'on' : ''}`} onClick={() => set({ orientation: o })}>
-                {o}°
+                {o === 0 ? 'Upright' : `${o}°`}
               </button>
             ))}
           </div>
+          <details className="calibrate" open={cfg.mount_rotation === 0 && saved?.mount_rotation === 0}>
+            <summary>Mount correction: {cfg.mount_rotation}°</summary>
+            <p className="muted small">
+              If the screen looks turned on your Kraken while Rotation is “Upright”, your pump head is mounted sideways.
+              Pick the correction that makes it upright, then press Apply. You only need to do this once.
+            </p>
+            <div className="row">
+              {([0, 90, 180, 270] as const).map((o) => (
+                <button key={o} className={`chip ${cfg.mount_rotation === o ? 'on' : ''}`} onClick={() => set({ mount_rotation: o })}>
+                  {o}°
+                </button>
+              ))}
+            </div>
+          </details>
         </Card>
 
         {msg && <div className="notice">{msg}</div>}

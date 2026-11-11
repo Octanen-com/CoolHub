@@ -28,7 +28,12 @@ pub struct LcdConfig {
     /// "liquid" | "temp" | "image" | "overlay"
     pub mode: String,
     pub brightness: u8,
+    /// Rotation the viewer sees (0 = upright), after mount correction.
     pub orientation: u16,
+    /// How the pump head is physically turned. Picked once so that
+    /// `orientation: 0` looks upright on this machine.
+    #[serde(default)]
+    pub mount_rotation: u16,
     pub temp_source: Option<TempSource>,
     /// Stored copy of the user's GIF/image (inside ~/.config/coolhub/lcd/).
     pub image: Option<String>,
@@ -45,6 +50,7 @@ impl Default for LcdConfig {
             mode: "liquid".into(),
             brightness: 80,
             orientation: 0,
+            mount_rotation: 0,
             temp_source: None,
             image: None,
             show_cpu: true,
@@ -63,8 +69,8 @@ pub fn validate(c: &LcdConfig) -> Result<(), String> {
     if c.brightness > 100 {
         return Err("Brightness must be 0–100".into());
     }
-    if ![0, 90, 180, 270].contains(&c.orientation) {
-        return Err("Orientation must be 0, 90, 180 or 270".into());
+    if ![0, 90, 180, 270].contains(&c.orientation) || ![0, 90, 180, 270].contains(&c.mount_rotation) {
+        return Err("Rotation must be 0, 90, 180 or 270".into());
     }
     if !(3..=120).contains(&c.interval_secs) {
         return Err("Refresh interval must be 3–120 seconds".into());
@@ -82,6 +88,11 @@ pub fn validate(c: &LcdConfig) -> Result<(), String> {
         return Err("Show at least one temperature".into());
     }
     Ok(())
+}
+
+/// The orientation CoolerControl should apply so the viewer sees `orientation`.
+pub fn device_orientation(c: &LcdConfig) -> u16 {
+    (c.orientation + 360 - c.mount_rotation) % 360
 }
 
 pub fn lcd_dir() -> PathBuf {
@@ -291,7 +302,7 @@ pub async fn upload(http: &reqwest::Client, cfg: &LcdConfig, bytes: Vec<u8>, mim
     let form = reqwest::multipart::Form::new()
         .text("mode", "image")
         .text("brightness", cfg.brightness.to_string())
-        .text("orientation", cfg.orientation.to_string())
+        .text("orientation", device_orientation(cfg).to_string())
         .part("images[]", part);
     let url = format!("{}/devices/{uid}/settings/lcd/lcd/images?log={log}", crate::API);
     let resp = http
@@ -313,7 +324,7 @@ pub async fn set_builtin(http: &reqwest::Client, cfg: &LcdConfig) -> Result<(), 
     let mut body = json!({
         "mode": cfg.mode,
         "brightness": cfg.brightness,
-        "orientation": cfg.orientation,
+        "orientation": device_orientation(cfg),
         "colors": [],
     });
     if cfg.mode == "temp" {
@@ -399,6 +410,12 @@ mod tests {
         c.interval_secs = 5;
         c.orientation = 45;
         assert!(validate(&c).is_err());
+        c.orientation = 0;
+        c.mount_rotation = 90;
+        assert!(validate(&c).is_ok());
+        assert_eq!(device_orientation(&c), 270);
+        c.orientation = 90;
+        assert_eq!(device_orientation(&c), 0);
     }
 
     #[test]

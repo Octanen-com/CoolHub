@@ -145,3 +145,7 @@ b { font-weight: 600; }
 .lcd-fallback { display: flex; flex-direction: column; align-items: center; }
 .lcd-big { font-size: 72px; font-weight: 700; }
 .lcd-small { color: var(--accent-2); letter-spacing: 0.12em; font-size: 14px; }
+.calibrate { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.calibrate summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.calibrate[open] summary { margin-bottom: 8px; }
+.calibrate .row { margin-top: 8px; }
