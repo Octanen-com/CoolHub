@@ -146,7 +146,7 @@ async fn lcd_preview(state: State<'_, Cc>, config: lcd::LcdConfig) -> Result<Str
     let path = config.image.clone().ok_or("No image picked")?;
     let temps = lcd::read_temps(&state.http).await.unwrap_or_default();
     let png = tokio::task::spawn_blocking(move || {
-        let bg = lcd::load_background(&path)?;
+        let bg = lcd::load_background(&path, &config)?;
         let font = lcd::load_font()?;
         lcd::render_preview(&bg, &font, &config, temps)
     })

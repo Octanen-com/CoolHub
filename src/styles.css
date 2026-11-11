@@ -149,3 +149,4 @@ b { font-weight: 600; }
 .calibrate summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .calibrate[open] summary { margin-bottom: 8px; }
 .calibrate .row { margin-top: 8px; }
+.choice-label { width: 78px; }

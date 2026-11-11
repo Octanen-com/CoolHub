@@ -41,8 +41,33 @@ pub struct LcdConfig {
     pub show_gpu: bool,
     pub show_liquid: bool,
     pub interval_secs: u64,
-    pub accent: String, // "rrggbb"
+    /// Label color, "rrggbb".
+    pub accent: String,
+    /// "top" | "center" | "bottom"
+    #[serde(default = "d_center")]
+    pub position: String,
+    /// "stacked" | "row"
+    #[serde(default = "d_stacked")]
+    pub layout: String,
+    /// "small" | "medium" | "large"
+    #[serde(default = "d_medium")]
+    pub size: String,
+    /// "none" | "soft" | "strong" — darkens the background behind the numbers.
+    #[serde(default = "d_soft")]
+    pub dim: String,
+    /// Number color, "rrggbb".
+    #[serde(default = "d_white")]
+    pub number_color: String,
+    #[serde(default = "d_true")]
+    pub show_labels: bool,
 }
+
+fn d_center() -> String { "center".into() }
+fn d_stacked() -> String { "stacked".into() }
+fn d_medium() -> String { "medium".into() }
+fn d_soft() -> String { "soft".into() }
+fn d_white() -> String { "ffffff".into() }
+fn d_true() -> bool { true }
 
 impl Default for LcdConfig {
     fn default() -> Self {
@@ -58,6 +83,12 @@ impl Default for LcdConfig {
             show_liquid: false,
             interval_secs: 5,
             accent: "c4b5fd".into(),
+            position: d_center(),
+            layout: d_stacked(),
+            size: d_medium(),
+            dim: d_soft(),
+            number_color: d_white(),
+            show_labels: true,
         }
     }
 }
@@ -75,8 +106,16 @@ pub fn validate(c: &LcdConfig) -> Result<(), String> {
     if !(3..=120).contains(&c.interval_secs) {
         return Err("Refresh interval must be 3–120 seconds".into());
     }
-    if c.accent.len() != 6 || !c.accent.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        return Err("Accent must be a 6-digit hex color".into());
+    let is_hex = |h: &str| h.len() == 6 && h.chars().all(|ch| ch.is_ascii_hexdigit());
+    if !is_hex(&c.accent) || !is_hex(&c.number_color) {
+        return Err("Colors must be 6-digit hex values".into());
+    }
+    if !["top", "center", "bottom"].contains(&c.position.as_str())
+        || !["stacked", "row"].contains(&c.layout.as_str())
+        || !["small", "medium", "large"].contains(&c.size.as_str())
+        || !["none", "soft", "strong"].contains(&c.dim.as_str())
+    {
+        return Err("Unknown layout option".into());
     }
     if c.mode == "temp" && c.temp_source.is_none() {
         return Err("Pick a temperature to show".into());
@@ -124,28 +163,127 @@ pub struct Background {
     frames: Vec<(RgbaImage, Delay)>,
 }
 
-fn square(img: DynamicImage) -> RgbaImage {
+fn square(img: DynamicImage, dim: Option<&Dim>) -> RgbaImage {
     let (w, h) = (img.width(), img.height());
     let side = w.min(h);
     let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
     let mut out = cropped.resize_exact(SIZE, SIZE, FilterType::Triangle).to_rgba8();
-    darken_center(&mut out);
+    if let Some(d) = dim {
+        d.apply(&mut out);
+    }
     out
 }
 
-/// Darken a disc in the middle so white numbers stay readable on any GIF.
-fn darken_center(img: &mut RgbaImage) {
-    let c = SIZE as f32 / 2.0;
-    for (x, y, p) in img.enumerate_pixels_mut() {
-        let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt() / c;
-        let k = if d < 0.62 { 0.45 } else if d < 0.78 { 0.45 + (d - 0.62) / 0.16 * 0.55 } else { 1.0 };
-        for i in 0..3 {
-            p[i] = (p[i] as f32 * k) as u8;
+/// A feathered rounded rectangle darkened behind the numbers so they stay
+/// readable on any GIF. Baked into the background once, not per refresh.
+pub struct Dim {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    strength: f32,
+}
+
+const FEATHER: f32 = 70.0;
+
+impl Dim {
+    fn apply(&self, img: &mut RgbaImage) {
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let (x, y) = (x as f32, y as f32);
+            let dx = (self.x0 - x).max(x - self.x1).max(0.0);
+            let dy = (self.y0 - y).max(y - self.y1).max(0.0);
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist >= FEATHER {
+                continue;
+            }
+            let t = dist / FEATHER; // 0 inside → 1 at the feather edge
+            let k = self.strength + (1.0 - self.strength) * t * t;
+            for i in 0..3 {
+                p[i] = (p[i] as f32 * k) as u8;
+            }
         }
     }
 }
 
-pub fn load_background(path: &str) -> Result<Background, String> {
+/// One temperature readout: number centered at (cx, cy), label beneath.
+#[derive(Debug, Clone, Copy)]
+pub struct Slot {
+    pub cx: i32,
+    pub cy: i32,
+    pub big: f32,
+    pub small: f32,
+}
+
+fn rows(cfg: &LcdConfig) -> Vec<&'static str> {
+    [(cfg.show_cpu, "CPU"), (cfg.show_gpu, "GPU"), (cfg.show_liquid, "LIQUID")]
+        .into_iter()
+        .filter(|r| r.0)
+        .map(|r| r.1)
+        .collect()
+}
+
+/// Work out where each readout goes for the chosen position / layout / size.
+pub fn layout(cfg: &LcdConfig, count: usize) -> Vec<Slot> {
+    let n = count.clamp(1, 3);
+    let scale = match cfg.size.as_str() {
+        "small" => 0.72_f32,
+        "large" => 1.25,
+        _ => 1.0,
+    };
+    let label = if cfg.show_labels { 1.0 } else { 0.0 };
+    let (big, gap_x, gap_y) = if cfg.layout == "row" {
+        let big = [150.0, 105.0, 78.0][n - 1] * scale;
+        (big, [0.0, 250.0, 175.0][n - 1] * scale.min(1.12), 0.0)
+    } else {
+        let big = [170.0, 120.0, 92.0][n - 1] * scale;
+        (big, 0.0, big * (1.05 + 0.4 * label))
+    };
+    let small = (big * 0.34).max(22.0);
+    let item_h = big * 0.82 + label * (small + 8.0);
+    let block_h = item_h + gap_y * (n as f32 - 1.0);
+    let c = SIZE as f32 / 2.0;
+    let center_y = match cfg.position.as_str() {
+        "top" => (110.0 + block_h / 2.0).min(c),
+        "bottom" => (530.0 - block_h / 2.0).max(c),
+        _ => c,
+    };
+    // cy is the number's center; shift up so number + label are centered as a block.
+    let first_cy = center_y - block_h / 2.0 + big * 0.41;
+    (0..n)
+        .map(|i| {
+            let offset = i as f32 - (n as f32 - 1.0) / 2.0;
+            Slot {
+                cx: (c + offset * gap_x) as i32,
+                cy: (first_cy + i as f32 * gap_y) as i32,
+                big,
+                small,
+            }
+        })
+        .collect()
+}
+
+pub fn dim_for(cfg: &LcdConfig) -> Option<Dim> {
+    let strength = match cfg.dim.as_str() {
+        "soft" => 0.55,
+        "strong" => 0.35,
+        _ => return None,
+    };
+    let slots = layout(cfg, rows(cfg).len());
+    let pad = 10.0;
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for s in &slots {
+        let half_w = s.big * 0.72;
+        x0 = x0.min(s.cx as f32 - half_w);
+        x1 = x1.max(s.cx as f32 + half_w);
+        y0 = y0.min(s.cy as f32 - s.big * 0.45);
+        let bottom = if cfg.show_labels { s.big * 0.5 + 8.0 + s.small } else { s.big * 0.45 };
+        y1 = y1.max(s.cy as f32 + bottom);
+    }
+    Some(Dim { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad, strength })
+}
+
+pub fn load_background(path: &str, cfg: &LcdConfig) -> Result<Background, String> {
+    let dim = if cfg.mode == "overlay" { dim_for(cfg) } else { None };
     let bytes = std::fs::read(path).map_err(|e| format!("Can't read {path}: {e}"))?;
     let is_gif = path.to_lowercase().ends_with(".gif");
     let frames = if is_gif {
@@ -162,12 +300,12 @@ pub fn load_background(path: &str) -> Result<Background, String> {
                 let (n, d) = f.delay().numer_denom_ms();
                 let ms = (n as f32 / d.max(1) as f32 * step as f32).max(20.0);
                 let delay = Delay::from_numer_denom_ms(ms as u32, 1);
-                (square(DynamicImage::ImageRgba8(f.into_buffer())), delay)
+                (square(DynamicImage::ImageRgba8(f.into_buffer()), dim.as_ref()), delay)
             })
             .collect()
     } else {
         let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
-        vec![(square(img), Delay::from_numer_denom_ms(1000, 1))]
+        vec![(square(img, dim.as_ref()), Delay::from_numer_denom_ms(1000, 1))]
     };
     Ok(Background { frames })
 }
@@ -180,40 +318,33 @@ pub struct Temps {
 }
 
 fn hex(h: &str) -> Rgba<u8> {
-    let v = u32::from_str_radix(h, 16).unwrap_or(0xc4b5fd);
+    let v = u32::from_str_radix(h, 16).unwrap_or(0xffffff);
     Rgba([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255])
 }
 
-fn draw_centered(img: &mut RgbaImage, font: &FontVec, size: f32, cy: i32, text: &str, color: Rgba<u8>) {
+fn draw_centered(img: &mut RgbaImage, font: &FontVec, size: f32, cx: i32, cy: i32, text: &str, color: Rgba<u8>) {
     let scale = PxScale::from(size);
     let (w, h) = text_size(scale, font, text);
-    draw_text_mut(img, color, (SIZE as i32 - w as i32) / 2, cy - h as i32 / 2, scale, font, text);
+    draw_text_mut(img, color, cx - w as i32 / 2, cy - h as i32 / 2, scale, font, text);
 }
 
 fn overlay(frame: &mut RgbaImage, font: &FontVec, cfg: &LcdConfig, t: Temps) {
     let accent = hex(&cfg.accent);
-    let white = Rgba([255, 255, 255, 255]);
-    let rows: Vec<(&str, Option<f64>)> = [
-        (cfg.show_cpu, "CPU", t.cpu),
-        (cfg.show_gpu, "GPU", t.gpu),
-        (cfg.show_liquid, "LIQUID", t.liquid),
-    ]
-    .into_iter()
-    .filter(|r| r.0)
-    .map(|r| (r.1, r.2))
-    .collect();
-    let (big, small, gap) = match rows.len() {
-        1 => (170.0, 44.0, 0),
-        2 => (120.0, 34.0, 175),
-        _ => (92.0, 28.0, 140),
-    };
-    let total = gap * (rows.len() as i32 - 1);
-    let start = SIZE as i32 / 2 - total / 2 - 12;
-    for (i, (label, value)) in rows.iter().enumerate() {
-        let cy = start + gap * i as i32;
+    let number = hex(&cfg.number_color);
+    let labels = rows(cfg);
+    let slots = layout(cfg, labels.len());
+    for (label, slot) in labels.iter().zip(slots) {
+        let value = match *label {
+            "CPU" => t.cpu,
+            "GPU" => t.gpu,
+            _ => t.liquid,
+        };
         let num = value.map(|v| format!("{}°", v.round() as i64)).unwrap_or_else(|| "--".into());
-        draw_centered(frame, font, big, cy, &num, white);
-        draw_centered(frame, font, small, cy + (big * 0.5) as i32 + 6, label, accent);
+        draw_centered(frame, font, slot.big, slot.cx, slot.cy, &num, number);
+        if cfg.show_labels {
+            let ly = slot.cy + (slot.big * 0.5) as i32 + 6 + (slot.small * 0.5) as i32;
+            draw_centered(frame, font, slot.small, slot.cx, ly, label, accent);
+        }
     }
 }
 
@@ -350,8 +481,9 @@ pub fn mime_for(path: &str) -> &'static str {
 /// once per `interval_secs`. Runs until aborted.
 pub async fn run_overlay(http: reqwest::Client, cfg: LcdConfig) {
     let path = cfg.image.clone().unwrap_or_default();
+    let cfg_bg = cfg.clone();
     let prepared = tokio::task::spawn_blocking(move || -> Result<_, String> {
-        Ok((Arc::new(load_background(&path)?), Arc::new(load_font()?)))
+        Ok((Arc::new(load_background(&path, &cfg_bg)?), Arc::new(load_font()?)))
     })
     .await;
     let (bg, font) = match prepared {
@@ -431,5 +563,67 @@ mod tests {
         assert!(gif.starts_with(b"GIF89a"));
         let png = render_preview(&bg, &font, &cfg, t).unwrap();
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
+    fn layouts_stay_on_screen() {
+        for position in ["top", "center", "bottom"] {
+            for layout_kind in ["stacked", "row"] {
+                for size in ["small", "medium", "large"] {
+                    for n in 1..=3 {
+                        let cfg = LcdConfig {
+                            position: position.into(),
+                            layout: layout_kind.into(),
+                            size: size.into(),
+                            ..Default::default()
+                        };
+                        for s in layout(&cfg, n) {
+                            // number fully inside the round screen (radius 320)
+                            let r = (((s.cx - 320).pow(2) + (s.cy - 320).pow(2)) as f32).sqrt();
+                            assert!(r + s.big * 0.5 < 330.0, "{position} {layout_kind} {size} n={n}: {s:?}");
+                        }
+                        let _ = dim_for(&cfg);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod dump {
+    use super::*;
+
+    /// Writes preview PNGs for eyeballing layouts:
+    /// COOLHUB_DUMP=/some/dir cargo test dump_previews -- --ignored
+    #[test]
+    #[ignore]
+    fn dump_previews() {
+        let dir = std::env::var("COOLHUB_DUMP").expect("set COOLHUB_DUMP");
+        let bgpath = format!("{}/.config/coolhub/lcd/background.gif", std::env::var("HOME").unwrap());
+        let font = load_font().unwrap();
+        let t = Temps { cpu: Some(53.0), gpu: Some(45.0), liquid: Some(33.0) };
+        let combos = [
+            ("center", "stacked", "medium", "soft", true),
+            ("bottom", "row", "medium", "soft", true),
+            ("top", "row", "small", "strong", true),
+            ("bottom", "stacked", "small", "soft", false),
+            ("center", "row", "large", "strong", true),
+        ];
+        for (i, (position, layout, size, dim, labels)) in combos.iter().enumerate() {
+            let cfg = LcdConfig {
+                mode: "overlay".into(),
+                show_liquid: true,
+                position: position.to_string(),
+                layout: layout.to_string(),
+                size: size.to_string(),
+                dim: dim.to_string(),
+                show_labels: *labels,
+                ..Default::default()
+            };
+            let bg = load_background(&bgpath, &cfg).unwrap();
+            let png = render_preview(&bg, &font, &cfg, t).unwrap();
+            std::fs::write(format!("{dir}/{i}-{position}-{layout}-{size}.png"), png).unwrap();
+        }
     }
 }

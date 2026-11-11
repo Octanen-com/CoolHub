@@ -23,6 +23,30 @@ const DEFAULT: LcdConfig = {
   show_liquid: false,
   interval_secs: 5,
   accent: 'c4b5fd',
+  position: 'center',
+  layout: 'stacked',
+  size: 'medium',
+  dim: 'soft',
+  number_color: 'ffffff',
+  show_labels: true,
+}
+
+function Choice<T extends string>({ label, value, options, onChange }: {
+  label: string
+  value: T
+  options: [T, string][]
+  onChange: (v: T) => void
+}) {
+  return (
+    <div className="row">
+      <span className="muted small choice-label">{label}</span>
+      {options.map(([v, text]) => (
+        <button key={v} className={`chip ${value === v ? 'on' : ''}`} onClick={() => onChange(v)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  )
 }
 
 export function Lcd({ live }: { live: Live }) {
@@ -48,7 +72,7 @@ export function Lcd({ live }: { live: Live }) {
     }
     const t = setTimeout(() => lcd.preview(cfg).then(setPreview).catch((e) => setMsg(String(e))), 250)
     return () => clearTimeout(t)
-  }, [cfg.image, cfg.mode, cfg.show_cpu, cfg.show_gpu, cfg.show_liquid, cfg.accent])
+  }, [cfg.image, cfg.mode, cfg.show_cpu, cfg.show_gpu, cfg.show_liquid, cfg.accent, cfg.position, cfg.layout, cfg.size, cfg.dim, cfg.number_color, cfg.show_labels])
 
   const set = (patch: Partial<LcdConfig>) => setCfg((c) => ({ ...c, ...patch }))
 
@@ -130,9 +154,28 @@ export function Lcd({ live }: { live: Live }) {
                   {k === 'show_cpu' ? 'CPU' : k === 'show_gpu' ? 'GPU' : 'Liquid'}
                 </label>
               ))}
-              <label className="toggle">
-                Label color
+            </div>
+            <Choice label="Position" value={cfg.position} onChange={(v) => set({ position: v })}
+              options={[['top', 'Top'], ['center', 'Center'], ['bottom', 'Bottom']]} />
+            <Choice label="Arrange" value={cfg.layout} onChange={(v) => set({ layout: v })}
+              options={[['stacked', 'Stacked'], ['row', 'Side by side']]} />
+            <Choice label="Size" value={cfg.size} onChange={(v) => set({ size: v })}
+              options={[['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']]} />
+            <Choice label="Dim behind" value={cfg.dim} onChange={(v) => set({ dim: v })}
+              options={[['none', 'Off'], ['soft', 'Soft'], ['strong', 'Strong']]} />
+            <div className="row">
+              <span className="muted small choice-label">Colors</span>
+              <label className="toggle small">
+                Numbers
+                <input type="color" className="swatch" value={`#${cfg.number_color}`} onChange={(e) => set({ number_color: e.target.value.slice(1) })} />
+              </label>
+              <label className="toggle small">
+                Labels
                 <input type="color" className="swatch" value={`#${cfg.accent}`} onChange={(e) => set({ accent: e.target.value.slice(1) })} />
+              </label>
+              <label className="toggle small">
+                <input type="checkbox" checked={cfg.show_labels} onChange={(e) => set({ show_labels: e.target.checked })} />
+                Show labels
               </label>
             </div>
             <label className="slider">

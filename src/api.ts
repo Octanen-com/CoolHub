@@ -251,6 +251,12 @@ export interface LcdConfig {
   show_liquid: boolean
   interval_secs: number
   accent: string
+  position: 'top' | 'center' | 'bottom'
+  layout: 'stacked' | 'row'
+  size: 'small' | 'medium' | 'large'
+  dim: 'none' | 'soft' | 'strong'
+  number_color: string
+  show_labels: boolean
 }
 
 export const lcd = {
