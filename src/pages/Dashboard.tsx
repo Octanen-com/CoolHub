@@ -1,8 +1,10 @@
 import { findKraken } from '../api'
+import { GpuHealthCard } from '../components/GpuHealthCard'
+import { GpuHealth } from '../useGpuHealth'
 import { Bar, Card, heat, Sparkline, Stat } from '../components/Widgets'
 import { channel, key, Live, temp } from '../useStatus'
 
-export function Dashboard({ live }: { live: Live }) {
+export function Dashboard({ live, gpuHealth }: { live: Live; gpuHealth: GpuHealth }) {
   const cpu = live.devices.find((d) => d.type === 'CPU')
   const gpu = live.devices.find((d) => d.type === 'GPU')
   const kraken = findKraken(live.devices)
@@ -73,6 +75,10 @@ export function Dashboard({ live }: { live: Live }) {
           <Sparkline values={kraken && live.history[key(kraken.uid, 'liquid')]} min={25} max={50} />
         </div>
       </Card>
+
+      <div className="span-wide">
+        <GpuHealthCard health={gpuHealth} />
+      </div>
 
       <Card title="Storage & memory" icon="▤">
         <ul className="list">
