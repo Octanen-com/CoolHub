@@ -23,7 +23,7 @@ export function Dashboard({ live }: { live: Live }) {
 
   return (
     <div className="grid">
-      <Card title="CPU" icon="◧" className="span-2">
+      <Card title="CPU" icon="◧">
         <div className="hero">
           <Stat label={cpu?.name.replace(/ \d+-Core Processor/, '') ?? 'CPU'} value={cpuTemp} unit="°C" color={heat(cpuTemp, 70, 85)} />
           <div className="hero-side">
@@ -41,7 +41,7 @@ export function Dashboard({ live }: { live: Live }) {
         </div>
       </Card>
 
-      <Card title="GPU" icon="▣" className="span-2">
+      <Card title="GPU" icon="▣">
         <div className="hero">
           <Stat label="RTX 3090 Ti" value={gpuTemp} unit="°C" color={heat(gpuTemp, 70, 83)} />
           <div className="hero-side">
@@ -61,7 +61,7 @@ export function Dashboard({ live }: { live: Live }) {
         </div>
       </Card>
 
-      <Card title="Kraken 2023 Elite" icon="◎" className="span-2">
+      <Card title="Kraken 2023 Elite" icon="◎">
         <div className="hero">
           <Stat label="Liquid" value={liquid} unit="°C" color={heat(liquid, 38, 45)} />
           <div className="hero-side">

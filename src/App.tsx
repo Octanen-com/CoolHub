@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 import { api, syncTray } from './api'
 import { Cooling } from './pages/Cooling'
 import { Dashboard } from './pages/Dashboard'
+import { Lcd } from './pages/Lcd'
+import { Lighting } from './pages/Lighting'
 import { Presets } from './pages/Presets'
 import { useLive } from './useStatus'
 
@@ -12,8 +14,8 @@ const NAV: { id: Page; label: string; icon: string; soon?: boolean }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '◫' },
   { id: 'cooling', label: 'Cooling', icon: '✣' },
   { id: 'presets', label: 'Presets', icon: '☰' },
-  { id: 'lighting', label: 'Lighting', icon: '✦', soon: true },
-  { id: 'lcd', label: 'LCD', icon: '◎', soon: true },
+  { id: 'lighting', label: 'Lighting', icon: '✦' },
+  { id: 'lcd', label: 'LCD', icon: '◎' },
 ]
 
 export default function App() {
@@ -80,6 +82,8 @@ export default function App() {
         {page === 'dashboard' && <Dashboard live={live} />}
         {page === 'cooling' && <Cooling key={refresh} live={live} />}
         {page === 'presets' && <Presets onChanged={() => setRefresh((r) => r + 1)} />}
+        {page === 'lighting' && <Lighting />}
+        {page === 'lcd' && <Lcd live={live} />}
       </main>
     </div>
   )

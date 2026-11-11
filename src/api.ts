@@ -201,3 +201,60 @@ export async function setUpPresets(onStep: (msg: string) => void): Promise<void>
   }
   onStep('Presets ready.')
 }
+
+// ---------- lighting (liquidctl) ----------
+
+export interface ChannelLight {
+  channel: string
+  mode: string
+  colors: string[] // rrggbb
+  speed: string
+  backward: boolean
+}
+export interface LightingConfig { channels: ChannelLight[] }
+export interface Accessory { channel: string; name: string }
+
+/** Mirrors rgb::MODES in the backend: [name, label, min colors, max colors, uses speed]. */
+export const RGB_MODES: [string, string, number, number, boolean][] = [
+  ['off', 'Off', 0, 0, false],
+  ['fixed', 'Static', 1, 1, false],
+  ['breathing', 'Breathing', 1, 8, true],
+  ['fading', 'Fading', 2, 8, true],
+  ['pulse', 'Pulse', 1, 1, true],
+  ['alternating', 'Alternating', 2, 2, true],
+  ['candle', 'Candle', 1, 1, false],
+  ['starry-night', 'Starry night', 1, 1, true],
+  ['spectrum-wave', 'Spectrum wave', 0, 0, true],
+  ['rainbow-flow', 'Rainbow flow', 0, 0, true],
+  ['super-rainbow', 'Super rainbow', 0, 0, true],
+  ['rainbow-pulse', 'Rainbow pulse', 0, 0, true],
+]
+export const RGB_SPEEDS = ['slowest', 'slower', 'normal', 'faster', 'fastest']
+
+export const rgb = {
+  init: () => invoke<Accessory[]>('rgb_init'),
+  get: () => invoke<LightingConfig>('rgb_get'),
+  apply: (config: LightingConfig) => invoke('rgb_apply', { config }),
+}
+
+// ---------- Kraken LCD ----------
+
+export interface LcdConfig {
+  mode: 'liquid' | 'temp' | 'image' | 'overlay'
+  brightness: number
+  orientation: 0 | 90 | 180 | 270
+  temp_source: TempSource | null
+  image: string | null
+  show_cpu: boolean
+  show_gpu: boolean
+  show_liquid: boolean
+  interval_secs: number
+  accent: string
+}
+
+export const lcd = {
+  get: () => invoke<LcdConfig>('lcd_get'),
+  storeImage: (path: string) => invoke<string>('lcd_store_image', { path }),
+  preview: (config: LcdConfig) => invoke<string>('lcd_preview', { config }),
+  apply: (config: LcdConfig) => invoke('lcd_apply', { config }),
+}

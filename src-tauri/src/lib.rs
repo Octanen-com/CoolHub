@@ -1,16 +1,22 @@
 //! Coolhub backend: a small, safety-checked bridge to the CoolerControl daemon,
 //! plus the tray icon. The UI never sees the access token.
 
-use serde::Deserialize;
+mod lcd;
+mod rgb;
+
+use base64::Engine;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
+use tauri::async_runtime::JoinHandle;
+use tokio::sync::Mutex;
 use tauri::{
     menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, State, WindowEvent, Wry,
 };
 
-const API: &str = "http://127.0.0.1:11987";
+pub(crate) const API: &str = "http://127.0.0.1:11987";
 const TRAY_ID: &str = "coolhub-tray";
 
 /// Write requests may only touch cooling settings. Everything else
@@ -19,9 +25,30 @@ const WRITE_PREFIXES: &[&str] = &["/profiles", "/functions", "/devices/", "/mode
 
 struct Cc {
     http: reqwest::Client,
+    /// The running "GIF + temps" LCD loop, if any.
+    lcd_task: Mutex<Option<JoinHandle<()>>>,
+    /// liquidctl calls must not overlap.
+    rgb_lock: Mutex<()>,
 }
 
-fn token() -> Result<String, String> {
+pub(crate) fn config_dir() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/coolhub")
+}
+
+fn load_json<T: DeserializeOwned + Default>(name: &str) -> T {
+    std::fs::read_to_string(config_dir().join(name))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_json<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
+    std::fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    std::fs::write(config_dir().join(name), text).map_err(|e| e.to_string())
+}
+
+pub(crate) fn token() -> Result<String, String> {
     let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_string())?;
     let path = format!("{home}/.config/coolhub/token");
     let token = std::fs::read_to_string(&path)
@@ -41,7 +68,7 @@ fn allowed(method: &str, path: &str) -> bool {
     }
 }
 
-async fn request(
+pub(crate) async fn request(
     http: &reqwest::Client,
     method: &str,
     path: &str,
@@ -79,6 +106,86 @@ async fn cc(
     body: Option<Value>,
 ) -> Result<Value, String> {
     request(&state.http, &method.to_uppercase(), &path, body).await
+}
+
+// ---------- lighting ----------
+
+#[tauri::command]
+async fn rgb_init(state: State<'_, Cc>) -> Result<Vec<rgb::Accessory>, String> {
+    let _guard = state.rgb_lock.lock().await;
+    rgb::initialize().await
+}
+
+#[tauri::command]
+fn rgb_get() -> rgb::LightingConfig {
+    load_json("lighting.json")
+}
+
+#[tauri::command]
+async fn rgb_apply(state: State<'_, Cc>, config: rgb::LightingConfig) -> Result<(), String> {
+    let _guard = state.rgb_lock.lock().await;
+    rgb::apply(&config).await?;
+    save_json("lighting.json", &config)
+}
+
+// ---------- LCD ----------
+
+#[tauri::command]
+fn lcd_get() -> lcd::LcdConfig {
+    load_json("lcd.json")
+}
+
+#[tauri::command]
+fn lcd_store_image(path: String) -> Result<String, String> {
+    lcd::store_image(&path)
+}
+
+/// PNG data URL showing what the LCD will look like (image/overlay modes).
+#[tauri::command]
+async fn lcd_preview(state: State<'_, Cc>, config: lcd::LcdConfig) -> Result<String, String> {
+    let path = config.image.clone().ok_or("No image picked")?;
+    let temps = lcd::read_temps(&state.http).await.unwrap_or_default();
+    let png = tokio::task::spawn_blocking(move || {
+        let bg = lcd::load_background(&path)?;
+        let font = lcd::load_font()?;
+        lcd::render_preview(&bg, &font, &config, temps)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    ))
+}
+
+async fn stop_overlay(state: &Cc) {
+    if let Some(task) = state.lcd_task.lock().await.take() {
+        task.abort();
+    }
+}
+
+async fn apply_lcd(state: &Cc, config: &lcd::LcdConfig) -> Result<(), String> {
+    lcd::validate(config)?;
+    stop_overlay(state).await;
+    match config.mode.as_str() {
+        "liquid" | "temp" => lcd::set_builtin(&state.http, config).await?,
+        "image" => {
+            let path = config.image.as_deref().unwrap_or_default();
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            lcd::upload(&state.http, config, bytes, lcd::mime_for(path), true).await?;
+        }
+        _ => {
+            let task = tauri::async_runtime::spawn(lcd::run_overlay(state.http.clone(), config.clone()));
+            *state.lcd_task.lock().await = Some(task);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn lcd_apply(state: State<'_, Cc>, config: lcd::LcdConfig) -> Result<(), String> {
+    apply_lcd(&state, &config).await?;
+    save_json("lcd.json", &config)
 }
 
 #[derive(Deserialize)]
@@ -138,8 +245,23 @@ pub fn run() {
         .expect("HTTP client");
 
     tauri::Builder::default()
-        .manage(Cc { http })
-        .invoke_handler(tauri::generate_handler![cc, set_tray_presets])
+        .manage(Cc {
+            http,
+            lcd_task: Mutex::new(None),
+            rgb_lock: Mutex::new(()),
+        })
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            cc,
+            set_tray_presets,
+            rgb_init,
+            rgb_get,
+            rgb_apply,
+            lcd_get,
+            lcd_store_image,
+            lcd_preview,
+            lcd_apply
+        ])
         .setup(|app| {
             let handle = app.handle();
             let menu = build_menu(handle, &[], None)?;
@@ -151,7 +273,24 @@ pub fn run() {
                     let id = event.id.as_ref().to_string();
                     match id.as_str() {
                         "open" => show_main(app),
-                        "quit" => app.exit(0),
+                        "quit" => {
+                            // Don't leave frozen temperatures on the LCD: hand it back
+                            // to CoolerControl's live liquid screen before exiting.
+                            let state = app.state::<Cc>();
+                            tauri::async_runtime::block_on(async {
+                                if state.lcd_task.lock().await.is_some() {
+                                    stop_overlay(&state).await;
+                                    let mut cfg: lcd::LcdConfig = load_json("lcd.json");
+                                    cfg.mode = "liquid".into();
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(5),
+                                        lcd::set_builtin(&state.http, &cfg),
+                                    )
+                                    .await;
+                                }
+                            });
+                            app.exit(0)
+                        }
                         _ => {
                             if let Some(uid) = id.strip_prefix("preset:") {
                                 let app = app.clone();
@@ -167,6 +306,30 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+
+            // Re-apply saved lighting (the controller forgets it on power loss)
+            // and restart the LCD overlay if it was on.
+            let app2 = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app2.state::<Cc>();
+                let lighting: rgb::LightingConfig = load_json("lighting.json");
+                {
+                    let _guard = state.rgb_lock.lock().await;
+                    if let Err(e) = rgb::initialize().await {
+                        eprintln!("coolhub rgb: {e}");
+                    } else if !lighting.channels.is_empty() {
+                        if let Err(e) = rgb::apply(&lighting).await {
+                            eprintln!("coolhub rgb: {e}");
+                        }
+                    }
+                }
+                let lcd_cfg: lcd::LcdConfig = load_json("lcd.json");
+                if lcd_cfg.mode == "overlay" {
+                    if let Err(e) = apply_lcd(&state, &lcd_cfg).await {
+                        eprintln!("coolhub lcd: {e}");
+                    }
+                }
+            });
             Ok(())
         })
         // Closing the window keeps Coolhub in the tray; "Quit" exits.
