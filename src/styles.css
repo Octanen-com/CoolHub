@@ -150,3 +150,10 @@ b { font-weight: 600; }
 .calibrate[open] summary { margin-bottom: 8px; }
 .calibrate .row { margin-top: 8px; }
 .choice-label { width: 78px; }
+
+/* crop editor */
+.crop-wrap { position: relative; align-self: center; border-radius: 10px; overflow: hidden; touch-action: none; user-select: none; background: #000; }
+.crop-wrap img { display: block; pointer-events: none; }
+.crop-circle { position: absolute; border-radius: 50%; border: 2px solid var(--accent-2); box-shadow: 0 0 0 9999px rgba(10, 8, 14, 0.62); cursor: grab; }
+.crop-circle:active { cursor: grabbing; }
+.crop-handle { position: absolute; right: 12%; bottom: 12%; width: 16px; height: 16px; transform: translate(50%, 50%); border-radius: 50%; background: var(--accent); border: 2px solid white; cursor: nwse-resize; }

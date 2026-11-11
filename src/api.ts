@@ -239,6 +239,8 @@ export const rgb = {
 
 // ---------- Kraken LCD ----------
 
+export interface Crop { x: number; y: number; size: number }
+
 export interface LcdConfig {
   mode: 'liquid' | 'temp' | 'image' | 'overlay'
   brightness: number
@@ -258,11 +260,13 @@ export interface LcdConfig {
   number_color: string
   show_labels: boolean
   smooth: boolean
+  crop: Crop | null
 }
 
 export const lcd = {
   get: () => invoke<LcdConfig>('lcd_get'),
   storeImage: (path: string) => invoke<string>('lcd_store_image', { path }),
+  source: (path: string) => invoke<string>('lcd_source', { path }),
   preview: (config: LcdConfig) => invoke<string>('lcd_preview', { config }),
   apply: (config: LcdConfig) => invoke('lcd_apply', { config }),
 }

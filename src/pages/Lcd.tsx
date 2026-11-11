@@ -1,6 +1,7 @@
 import { open } from '@tauri-apps/plugin-dialog'
 import { useEffect, useState } from 'react'
 import { findKraken, lcd, LcdConfig } from '../api'
+import { CropEditor } from '../components/CropEditor'
 import { Card } from '../components/Widgets'
 import { Live } from '../useStatus'
 
@@ -30,6 +31,7 @@ const DEFAULT: LcdConfig = {
   number_color: 'ffffff',
   show_labels: true,
   smooth: true,
+  crop: null,
 }
 
 function Choice<T extends string>({ label, value, options, onChange }: {
@@ -54,6 +56,8 @@ export function Lcd({ live }: { live: Live }) {
   const [cfg, setCfg] = useState<LcdConfig>(DEFAULT)
   const [saved, setSaved] = useState<LcdConfig | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
+  const [source, setSource] = useState<string | null>(null)
+  const [rendering, setRendering] = useState(false)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
 
@@ -65,15 +69,28 @@ export function Lcd({ live }: { live: Live }) {
     })
   }, [])
 
+  // Load the source file for the crop editor.
+  useEffect(() => {
+    if (!cfg.image) return setSource(null)
+    lcd.source(cfg.image).then(setSource).catch(() => setSource(null))
+  }, [cfg.image])
+
   // Re-render the preview when anything visual changes.
   useEffect(() => {
     if (!cfg.image || (cfg.mode !== 'image' && cfg.mode !== 'overlay')) {
       setPreview(null)
       return
     }
-    const t = setTimeout(() => lcd.preview(cfg).then(setPreview).catch((e) => setMsg(String(e))), 250)
+    const t = setTimeout(() => {
+      setRendering(true)
+      lcd
+        .preview(cfg)
+        .then(setPreview)
+        .catch((e) => setMsg(String(e)))
+        .finally(() => setRendering(false))
+    }, 400)
     return () => clearTimeout(t)
-  }, [cfg.image, cfg.mode, cfg.show_cpu, cfg.show_gpu, cfg.show_liquid, cfg.accent, cfg.position, cfg.layout, cfg.size, cfg.dim, cfg.number_color, cfg.show_labels, cfg.smooth])
+  }, [cfg.image, cfg.mode, cfg.show_cpu, cfg.show_gpu, cfg.show_liquid, cfg.accent, cfg.position, cfg.layout, cfg.size, cfg.dim, cfg.number_color, cfg.show_labels, cfg.smooth, JSON.stringify(cfg.crop)])
 
   const set = (patch: Partial<LcdConfig>) => setCfg((c) => ({ ...c, ...patch }))
 
@@ -85,8 +102,7 @@ export function Lcd({ live }: { live: Live }) {
     if (typeof path !== 'string') return
     try {
       const stored = await lcd.storeImage(path)
-      setCfg((c) => ({ ...c, image: stored }))
-      lcd.preview({ ...cfg, image: stored }).then(setPreview).catch(() => {})
+      setCfg((c) => ({ ...c, image: stored, crop: null }))
     } catch (e) {
       setMsg(String(e))
     }
@@ -142,7 +158,8 @@ export function Lcd({ live }: { live: Live }) {
               <span className="muted">{cfg.image ? cfg.image.split('/').pop() : 'No file picked yet.'}</span>
               <button className="ghost" onClick={pick}>{cfg.image ? 'Change…' : 'Pick GIF or image…'}</button>
             </div>
-            <p className="muted small">Square GIFs look best. Long GIFs are trimmed to 40 frames for the overlay.</p>
+            {source && <CropEditor src={source} crop={cfg.crop} onChange={(crop) => set({ crop })} />}
+            <p className="muted small">Long GIFs are trimmed to 40 frames.</p>
             {cfg.mode === 'overlay' && (
               <label className="toggle small">
                 <input type="checkbox" checked={!cfg.smooth} onChange={(e) => set({ smooth: !e.target.checked })} />
@@ -263,7 +280,7 @@ export function Lcd({ live }: { live: Live }) {
             )}
           </div>
         </div>
-        <p className="muted small center">Preview</p>
+        <p className="muted small center">{rendering ? 'Rendering preview…' : 'Preview'}</p>
       </div>
     </div>
   )

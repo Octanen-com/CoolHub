@@ -23,6 +23,15 @@ pub struct TempSource {
     pub temp_name: String,
 }
 
+/// The square (the circle's bounding box) to cut out of the source image,
+/// in source pixels. `None` means "center, as large as fits".
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Crop {
+    pub x: u32,
+    pub y: u32,
+    pub size: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LcdConfig {
     /// "liquid" | "temp" | "image" | "overlay"
@@ -65,6 +74,8 @@ pub struct LcdConfig {
     /// thinning the GIF to fit its ~2 MB fast image memory.
     #[serde(default = "d_true")]
     pub smooth: bool,
+    #[serde(default)]
+    pub crop: Option<Crop>,
 }
 
 fn d_center() -> String { "center".into() }
@@ -95,6 +106,7 @@ impl Default for LcdConfig {
             number_color: d_white(),
             show_labels: true,
             smooth: true,
+            crop: None,
         }
     }
 }
@@ -169,10 +181,21 @@ pub struct Background {
     frames: Vec<(RgbaImage, Delay)>,
 }
 
-fn square(img: DynamicImage, dim: Option<&Dim>) -> RgbaImage {
-    let (w, h) = (img.width(), img.height());
-    let side = w.min(h);
-    let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+/// The crop square clamped to the image; centered and as large as fits by default.
+pub fn crop_rect(w: u32, h: u32, crop: Option<Crop>) -> (u32, u32, u32) {
+    let max = w.min(h);
+    match crop {
+        Some(c) => {
+            let side = c.size.clamp(max.min(16), max);
+            (c.x.min(w - side), c.y.min(h - side), side)
+        }
+        None => ((w - max) / 2, (h - max) / 2, max),
+    }
+}
+
+fn square(img: DynamicImage, crop: Option<Crop>, dim: Option<&Dim>) -> RgbaImage {
+    let (x, y, side) = crop_rect(img.width(), img.height(), crop);
+    let cropped = img.crop_imm(x, y, side, side);
     let mut out = cropped.resize_exact(SIZE, SIZE, FilterType::Triangle).to_rgba8();
     if let Some(d) = dim {
         d.apply(&mut out);
@@ -306,12 +329,12 @@ pub fn load_background(path: &str, cfg: &LcdConfig) -> Result<Background, String
                 let (n, d) = f.delay().numer_denom_ms();
                 let ms = (n as f32 / d.max(1) as f32 * step as f32).max(20.0);
                 let delay = Delay::from_numer_denom_ms(ms as u32, 1);
-                (square(DynamicImage::ImageRgba8(f.into_buffer()), dim.as_ref()), delay)
+                (square(DynamicImage::ImageRgba8(f.into_buffer()), cfg.crop, dim.as_ref()), delay)
             })
             .collect()
     } else {
         let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
-        vec![(square(img, dim.as_ref()), Delay::from_numer_denom_ms(1000, 1))]
+        vec![(square(img, cfg.crop, dim.as_ref()), Delay::from_numer_denom_ms(1000, 1))]
     };
     Ok(Background { frames })
 }
@@ -439,6 +462,35 @@ pub fn render_preview(bg: &Background, font: &FontVec, cfg: &LcdConfig, t: Temps
         .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
         .map_err(|e| e.to_string())?;
     Ok(buf)
+}
+
+/// What to send for "GIF / image" mode: the cropped GIF (all frames, no temps)
+/// or the cropped still image as PNG.
+pub fn render_image_mode(cfg: &LcdConfig) -> Result<(Vec<u8>, &'static str), String> {
+    let path = cfg.image.as_deref().ok_or("Pick a GIF or image first")?;
+    let mut bg = load_background(path, cfg)?;
+    let font = load_font()?;
+    if path.to_lowercase().ends_with(".gif") {
+        Ok((fit_to_budget(&mut bg, &font, cfg, Temps::default())?, "image/gif"))
+    } else {
+        Ok((render_preview(&bg, &font, cfg, Temps::default())?, "image/png"))
+    }
+}
+
+/// The stored source file as a data URL, for the crop editor.
+pub fn source_data_url(path: &str) -> Result<String, String> {
+    use base64::Engine;
+    let p = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let dir = std::fs::canonicalize(lcd_dir()).map_err(|e| e.to_string())?;
+    if !p.starts_with(&dir) {
+        return Err("Only Coolhub's own LCD images can be opened".into());
+    }
+    let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "data:{};base64,{}",
+        mime_for(path),
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 // ---------- CoolerControl calls ----------
@@ -684,6 +736,16 @@ mod tests {
         assert!(gif.starts_with(b"GIF89a"));
         let png = render_preview(&bg, &font, &cfg, t).unwrap();
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
+    fn crop_is_clamped() {
+        assert_eq!(crop_rect(400, 240, None), (80, 0, 240));
+        assert_eq!(crop_rect(400, 240, Some(Crop { x: 10, y: 20, size: 100 })), (10, 20, 100));
+        // too big → whole short side; off the edge → pulled back in
+        assert_eq!(crop_rect(400, 240, Some(Crop { x: 390, y: 0, size: 999 })), (160, 0, 240));
+        assert_eq!(crop_rect(400, 240, Some(Crop { x: 350, y: 200, size: 100 })), (300, 140, 100));
+        assert_eq!(crop_rect(400, 240, Some(Crop { x: 0, y: 0, size: 1 })), (0, 0, 16));
     }
 
     #[test]

@@ -140,6 +140,13 @@ fn lcd_store_image(path: String) -> Result<String, String> {
     lcd::store_image(&path)
 }
 
+#[tauri::command]
+async fn lcd_source(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || lcd::source_data_url(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Data URL showing what the LCD will look like (image/overlay modes):
 /// the same animated GIF the Kraken gets, or a PNG for still images.
 #[tauri::command]
@@ -178,9 +185,12 @@ async fn apply_lcd(state: &Cc, config: &lcd::LcdConfig) -> Result<(), String> {
     match config.mode.as_str() {
         "liquid" | "temp" => lcd::set_builtin(&state.http, config).await?,
         "image" => {
-            let path = config.image.as_deref().unwrap_or_default();
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-            lcd::upload(&state.http, config, bytes, lcd::mime_for(path), true).await?;
+            // Render ourselves so the chosen crop is used (CoolerControl would center-crop).
+            let cfg = config.clone();
+            let (bytes, mime) = tokio::task::spawn_blocking(move || lcd::render_image_mode(&cfg))
+                .await
+                .map_err(|e| e.to_string())??;
+            lcd::upload(&state.http, config, bytes, mime, true).await?;
         }
         _ => {
             let task = tauri::async_runtime::spawn(lcd::run_overlay(state.http.clone(), config.clone()));
@@ -269,6 +279,7 @@ pub fn run() {
             rgb_apply,
             lcd_get,
             lcd_store_image,
+            lcd_source,
             lcd_preview,
             lcd_apply
         ])
