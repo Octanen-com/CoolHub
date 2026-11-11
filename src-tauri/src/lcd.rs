@@ -374,7 +374,9 @@ pub fn render_gif(bg: &Background, font: &FontVec, cfg: &LcdConfig, t: Temps) ->
         enc.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
         for (img, delay) in &bg.frames {
             let mut f = img.clone();
-            overlay(&mut f, font, cfg, t);
+            if cfg.mode == "overlay" {
+                overlay(&mut f, font, cfg, t);
+            }
             enc.encode_frame(Frame::from_parts(f, 0, 0, *delay)).map_err(|e| e.to_string())?;
         }
     }
@@ -638,5 +640,24 @@ mod dump {
             let png = render_preview(&bg, &font, &cfg, t).unwrap();
             std::fs::write(format!("{dir}/{i}-{position}-{layout}-{dim}.png"), png).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+
+    /// cargo test --release preview_timing -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn preview_timing() {
+        let path = format!("{}/.config/coolhub/lcd/background.gif", std::env::var("HOME").unwrap());
+        let cfg = LcdConfig { mode: "overlay".into(), image: Some(path.clone()), show_liquid: true, ..Default::default() };
+        let t0 = std::time::Instant::now();
+        let bg = load_background(&path, &cfg).unwrap();
+        let font = load_font().unwrap();
+        let t1 = t0.elapsed();
+        let gif = render_gif(&bg, &font, &cfg, Temps { cpu: Some(50.0), gpu: Some(45.0), liquid: Some(33.0) }).unwrap();
+        println!("frames={} load={:?} render={:?} size={}KB", bg.frames.len(), t1, t0.elapsed() - t1, gif.len() / 1024);
     }
 }

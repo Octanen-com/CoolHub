@@ -256,7 +256,7 @@ export function Lcd({ live }: { live: Live }) {
             )}
           </div>
         </div>
-        <p className="muted small center">Preview (first frame)</p>
+        <p className="muted small center">Preview</p>
       </div>
     </div>
   )

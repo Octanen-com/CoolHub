@@ -140,21 +140,28 @@ fn lcd_store_image(path: String) -> Result<String, String> {
     lcd::store_image(&path)
 }
 
-/// PNG data URL showing what the LCD will look like (image/overlay modes).
+/// Data URL showing what the LCD will look like (image/overlay modes):
+/// the same animated GIF the Kraken gets, or a PNG for still images.
 #[tauri::command]
 async fn lcd_preview(state: State<'_, Cc>, config: lcd::LcdConfig) -> Result<String, String> {
     let path = config.image.clone().ok_or("No image picked")?;
     let temps = lcd::read_temps(&state.http).await.unwrap_or_default();
-    let png = tokio::task::spawn_blocking(move || {
+    let is_gif = path.to_lowercase().ends_with(".gif");
+    let bytes = tokio::task::spawn_blocking(move || {
         let bg = lcd::load_background(&path, &config)?;
         let font = lcd::load_font()?;
-        lcd::render_preview(&bg, &font, &config, temps)
+        if is_gif {
+            lcd::render_gif(&bg, &font, &config, temps)
+        } else {
+            lcd::render_preview(&bg, &font, &config, temps)
+        }
     })
     .await
     .map_err(|e| e.to_string())??;
+    let mime = if is_gif { "image/gif" } else { "image/png" };
     Ok(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(png)
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
 }
 
