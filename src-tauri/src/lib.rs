@@ -141,6 +141,11 @@ fn lcd_store_image(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn lcd_discard_image(path: String) -> Result<(), String> {
+    lcd::discard_image(&path)
+}
+
+#[tauri::command]
 async fn lcd_source(path: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || lcd::source_data_url(&path))
         .await
@@ -203,7 +208,9 @@ async fn apply_lcd(state: &Cc, config: &lcd::LcdConfig) -> Result<(), String> {
 #[tauri::command]
 async fn lcd_apply(state: State<'_, Cc>, config: lcd::LcdConfig) -> Result<(), String> {
     apply_lcd(&state, &config).await?;
-    save_json("lcd.json", &config)
+    save_json("lcd.json", &config)?;
+    lcd::cleanup_images(config.image.as_deref());
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -280,6 +287,7 @@ pub fn run() {
             lcd_get,
             lcd_store_image,
             lcd_source,
+            lcd_discard_image,
             lcd_preview,
             lcd_apply
         ])

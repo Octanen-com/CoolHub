@@ -267,6 +267,7 @@ export const lcd = {
   get: () => invoke<LcdConfig>('lcd_get'),
   storeImage: (path: string) => invoke<string>('lcd_store_image', { path }),
   source: (path: string) => invoke<string>('lcd_source', { path }),
+  discardImage: (path: string) => invoke('lcd_discard_image', { path }),
   preview: (config: LcdConfig) => invoke<string>('lcd_preview', { config }),
   apply: (config: LcdConfig) => invoke('lcd_apply', { config }),
 }

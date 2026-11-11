@@ -4,21 +4,27 @@ import { Crop } from '../api'
 interface Props {
   src: string // data URL of the source GIF/image (animates in the browser)
   crop: Crop | null
-  onChange: (c: Crop | null) => void
+  onChange: (c: Crop) => void
+  width?: number
+  height?: number
 }
-
-const MAX_W = 520
-const MAX_H = 360
 
 function clamp(v: number, lo: number, hi: number) {
   return Math.max(lo, Math.min(hi, v))
 }
 
+/** Same default as the backend: centered, filling the short side. */
+export function defaultCrop(w: number, h: number): Crop {
+  const s = Math.min(w, h)
+  return { x: Math.round((w - s) / 2), y: Math.round((h - s) / 2), size: s }
+}
+
 /**
- * Shows the whole GIF with a circle on top. Drag the circle to move it, drag
- * the handle or scroll to resize. Only what's inside goes to the Kraken.
+ * The whole GIF on a black stage with a circle on top. Drag the circle to move it,
+ * drag the dot or scroll to resize. The circle can be as big as the image's long
+ * side and hang over the edges (that part shows black on the LCD, as here).
  */
-export function CropEditor({ src, crop, onChange }: Props) {
+export function CropEditor({ src, crop, onChange, width = 720, height = 500 }: Props) {
   const [nat, setNat] = useState<{ w: number; h: number } | null>(null)
   const drag = useRef<{ mode: 'move' | 'resize'; px: number; py: number; start: Crop } | null>(null)
 
@@ -26,24 +32,37 @@ export function CropEditor({ src, crop, onChange }: Props) {
 
   if (!nat) {
     return (
-      <div className="crop-wrap">
-        <img src={src} alt="" style={{ maxWidth: MAX_W, maxHeight: MAX_H }} onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })} />
+      <div className="crop-stage" style={{ width, height }}>
+        <img
+          src={src}
+          alt=""
+          style={{ position: 'absolute', opacity: 0 }}
+          onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+        />
+        <span className="muted">Loading…</span>
       </div>
     )
   }
 
-  const scale = Math.min(MAX_W / nat.w, MAX_H / nat.h, 3)
-  const maxSide = Math.min(nat.w, nat.h)
-  const minSide = Math.max(16, Math.round(maxSide * 0.15))
-  const c: Crop = crop ?? { x: Math.round((nat.w - maxSide) / 2), y: Math.round((nat.h - maxSide) / 2), size: maxSide }
+  const { w, h } = nat
+  // Leave room around the image so the circle can hang over its edges.
+  const scale = Math.min((width * 0.78) / w, (height * 0.78) / h, 4)
+  const ox = (width - w * scale) / 2
+  const oy = (height - h * scale) / 2
+  const longSide = Math.max(w, h)
+  const minSide = Math.max(16, Math.round(Math.min(w, h) * 0.1))
+  const c = crop ?? defaultCrop(w, h)
 
+  /** Keep size in range and the circle's center on the image. */
   const fit = (x: number, y: number, size: number): Crop => {
-    const s = Math.round(clamp(size, minSide, maxSide))
-    return { x: Math.round(clamp(x, 0, nat.w - s)), y: Math.round(clamp(y, 0, nat.h - s)), size: s }
+    const s = Math.round(clamp(size, minSide, longSide))
+    const cx = clamp(x + s / 2, 0, w)
+    const cy = clamp(y + s / 2, 0, h)
+    return { x: Math.round(cx - s / 2), y: Math.round(cy - s / 2), size: s }
   }
 
   const resizeAroundCenter = (factor: number) => {
-    const s = clamp(c.size * factor, minSide, maxSide)
+    const s = clamp(c.size * factor, minSide, longSide)
     onChange(fit(c.x + (c.size - s) / 2, c.y + (c.size - s) / 2, s))
   }
 
@@ -61,42 +80,40 @@ export function CropEditor({ src, crop, onChange }: Props) {
     if (d.mode === 'move') {
       onChange(fit(d.start.x + dx, d.start.y + dy, d.start.size))
     } else {
-      // dragging the handle away from the center grows the circle, keeping the center put
+      // dragging the dot outward grows the circle around its center
       const grow = (dx + dy) / Math.SQRT2
-      const s = clamp(d.start.size + grow * 2, minSide, maxSide)
+      const s = clamp(d.start.size + grow * 2, minSide, longSide)
       onChange(fit(d.start.x + (d.start.size - s) / 2, d.start.y + (d.start.size - s) / 2, s))
     }
   }
 
-  const style = {
-    left: c.x * scale,
-    top: c.y * scale,
-    width: c.size * scale,
-    height: c.size * scale,
-  }
-
   return (
-    <div className="stack" style={{ gap: 10 }}>
+    <div className="stack" style={{ gap: 10, maxWidth: 'none' }}>
       <div
-        className="crop-wrap"
-        style={{ width: nat.w * scale, height: nat.h * scale }}
+        className="crop-stage"
+        style={{ width, height }}
         onPointerMove={move}
         onPointerUp={() => (drag.current = null)}
         onWheel={(e) => resizeAroundCenter(e.deltaY > 0 ? 1.06 : 1 / 1.06)}
       >
-        <img src={src} alt="" draggable={false} style={{ width: '100%', height: '100%' }} />
-        <div className="crop-circle" style={style} onPointerDown={down('move')}>
+        <img src={src} alt="" draggable={false} style={{ left: ox, top: oy, width: w * scale, height: h * scale }} />
+        <div
+          className="crop-circle"
+          style={{ left: ox + c.x * scale, top: oy + c.y * scale, width: c.size * scale, height: c.size * scale }}
+          onPointerDown={down('move')}
+        >
           <div className="crop-handle" onPointerDown={down('resize')} />
         </div>
       </div>
       <div className="row between">
         <span className="muted small">
-          Drag the circle to move it · drag the dot or scroll to resize · {c.size}×{c.size} of {nat.w}×{nat.h}
+          Drag to move · drag the dot or scroll to resize · image {w}×{h}
         </span>
         <div className="row">
           <button className="ghost small" onClick={() => resizeAroundCenter(1 / 1.15)}>Zoom in</button>
           <button className="ghost small" onClick={() => resizeAroundCenter(1.15)}>Zoom out</button>
-          <button className="ghost small" disabled={!crop} onClick={() => onChange(null)}>Reset</button>
+          <button className="ghost small" onClick={() => onChange(fit(w / 2 - longSide / 2, h / 2 - longSide / 2, longSide))}>Fit whole image</button>
+          <button className="ghost small" onClick={() => onChange(defaultCrop(w, h))}>Reset</button>
         </div>
       </div>
     </div>

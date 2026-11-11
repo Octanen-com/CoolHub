@@ -27,8 +27,10 @@ pub struct TempSource {
 /// in source pixels. `None` means "center, as large as fits".
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct Crop {
-    pub x: u32,
-    pub y: u32,
+    /// Top-left of the square, in source pixels. May be negative or run past the
+    /// image: the circle can sit anywhere as long as its center is on the image.
+    pub x: i32,
+    pub y: i32,
     pub size: u32,
 }
 
@@ -170,9 +172,48 @@ pub fn store_image(src: &str) -> Result<String, String> {
         return Err("That file is over 20 MB — pick a smaller one".into());
     }
     std::fs::create_dir_all(lcd_dir()).map_err(|e| e.to_string())?;
-    let dst = lcd_dir().join(format!("background.{ext}"));
+    // A new name every time, so the UI (and every cache) sees a new file.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let dst = lcd_dir().join(format!("background-{stamp}.{ext}"));
     std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
     Ok(dst.to_string_lossy().into_owned())
+}
+
+fn in_lcd_dir(path: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(path), std::fs::canonicalize(lcd_dir())) {
+        (Ok(p), Ok(dir)) => p.starts_with(dir),
+        _ => false,
+    }
+}
+
+/// Delete a picked file the user cancelled (only inside Coolhub's LCD folder).
+pub fn discard_image(path: &str) -> Result<(), String> {
+    let p = PathBuf::from(path);
+    if !in_lcd_dir(&p) {
+        return Err("Only Coolhub's own LCD images can be removed".into());
+    }
+    std::fs::remove_file(p).map_err(|e| e.to_string())
+}
+
+/// Remove stored backgrounds other than the one in use.
+pub fn cleanup_images(keep: Option<&str>) {
+    // Without a known file to keep, delete nothing.
+    let Some(keep) = keep.and_then(|k| std::fs::canonicalize(k).ok()) else { return };
+    let keep = Some(keep);
+    let Ok(entries) = std::fs::read_dir(lcd_dir()) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("background") {
+            continue;
+        }
+        if keep.as_ref() != std::fs::canonicalize(&path).ok().as_ref() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 // ---------- rendering ----------
@@ -181,22 +222,32 @@ pub struct Background {
     frames: Vec<(RgbaImage, Delay)>,
 }
 
-/// The crop square clamped to the image; centered and as large as fits by default.
-pub fn crop_rect(w: u32, h: u32, crop: Option<Crop>) -> (u32, u32, u32) {
-    let max = w.min(h);
+/// The crop square: centered and filling the short side by default. A custom
+/// crop can be up to the long side (whole image inside the circle) and its
+/// center is kept on the image; anything outside the image renders black.
+pub fn crop_rect(w: u32, h: u32, crop: Option<Crop>) -> (i32, i32, u32) {
     match crop {
         Some(c) => {
-            let side = c.size.clamp(max.min(16), max);
-            (c.x.min(w - side), c.y.min(h - side), side)
+            let side = c.size.clamp(16.min(w.max(h)), w.max(h));
+            let half = side as i32 / 2;
+            let cx = (c.x + half).clamp(0, w as i32);
+            let cy = (c.y + half).clamp(0, h as i32);
+            (cx - half, cy - half, side)
         }
-        None => ((w - max) / 2, (h - max) / 2, max),
+        None => {
+            let side = w.min(h);
+            (((w - side) / 2) as i32, ((h - side) / 2) as i32, side)
+        }
     }
 }
 
 fn square(img: DynamicImage, crop: Option<Crop>, dim: Option<&Dim>) -> RgbaImage {
     let (x, y, side) = crop_rect(img.width(), img.height(), crop);
-    let cropped = img.crop_imm(x, y, side, side);
-    let mut out = cropped.resize_exact(SIZE, SIZE, FilterType::Triangle).to_rgba8();
+    let mut canvas = RgbaImage::from_pixel(side, side, Rgba([0, 0, 0, 255]));
+    image::imageops::overlay(&mut canvas, &img.to_rgba8(), -(x as i64), -(y as i64));
+    let mut out = DynamicImage::ImageRgba8(canvas)
+        .resize_exact(SIZE, SIZE, FilterType::Triangle)
+        .to_rgba8();
     if let Some(d) = dim {
         d.apply(&mut out);
     }
@@ -742,10 +793,22 @@ mod tests {
     fn crop_is_clamped() {
         assert_eq!(crop_rect(400, 240, None), (80, 0, 240));
         assert_eq!(crop_rect(400, 240, Some(Crop { x: 10, y: 20, size: 100 })), (10, 20, 100));
-        // too big → whole short side; off the edge → pulled back in
-        assert_eq!(crop_rect(400, 240, Some(Crop { x: 390, y: 0, size: 999 })), (160, 0, 240));
-        assert_eq!(crop_rect(400, 240, Some(Crop { x: 350, y: 200, size: 100 })), (300, 140, 100));
+        // up to the long side: the whole wide image fits inside the circle
+        assert_eq!(crop_rect(400, 240, Some(Crop { x: 0, y: -80, size: 400 })), (0, -80, 400));
+        assert_eq!(crop_rect(400, 240, Some(Crop { x: 0, y: 0, size: 999 })), (0, 0, 400));
+        // circle may hang over the edge, but its center stays on the image
+        assert_eq!(crop_rect(400, 240, Some(Crop { x: -30, y: 0, size: 100 })), (-30, 0, 100));
+        assert_eq!(crop_rect(400, 240, Some(Crop { x: -500, y: 900, size: 100 })), (-50, 190, 100));
         assert_eq!(crop_rect(400, 240, Some(Crop { x: 0, y: 0, size: 1 })), (0, 0, 16));
+    }
+
+    #[test]
+    fn crop_outside_image_is_black() {
+        let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(100, 200, Rgba([255, 0, 0, 255])));
+        // tall image, circle = long side: left and right quarters are outside the image
+        let out = square(img, Some(Crop { x: -50, y: 0, size: 200 }), None);
+        assert_eq!(out.get_pixel(5, 320).0, [0, 0, 0, 255]);
+        assert_eq!(out.get_pixel(320, 320).0, [255, 0, 0, 255]);
     }
 
     #[test]
@@ -860,3 +923,4 @@ mod timing {
         println!("frames={} load={:?} render={:?} size={}KB", bg.frames.len(), t1, t0.elapsed() - t1, gif.len() / 1024);
     }
 }
+
