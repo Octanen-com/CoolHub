@@ -26,7 +26,7 @@ const DEFAULT: LcdConfig = {
   position: 'center',
   layout: 'stacked',
   size: 'medium',
-  dim: 'soft',
+  dim: 'shadow',
   number_color: 'ffffff',
   show_labels: true,
 }
@@ -161,8 +161,8 @@ export function Lcd({ live }: { live: Live }) {
               options={[['stacked', 'Stacked'], ['row', 'Side by side']]} />
             <Choice label="Size" value={cfg.size} onChange={(v) => set({ size: v })}
               options={[['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']]} />
-            <Choice label="Dim behind" value={cfg.dim} onChange={(v) => set({ dim: v })}
-              options={[['none', 'Off'], ['soft', 'Soft'], ['strong', 'Strong']]} />
+            <Choice label="Background" value={cfg.dim} onChange={(v) => set({ dim: v })}
+              options={[['none', 'None'], ['shadow', 'Shadow only'], ['soft', 'Soft box'], ['strong', 'Dark box']]} />
             <div className="row">
               <span className="muted small choice-label">Colors</span>
               <label className="toggle small">

@@ -52,8 +52,9 @@ pub struct LcdConfig {
     /// "small" | "medium" | "large"
     #[serde(default = "d_medium")]
     pub size: String,
-    /// "none" | "soft" | "strong" — darkens the background behind the numbers.
-    #[serde(default = "d_soft")]
+    /// "none" | "shadow" | "soft" | "strong" — how the numbers stand out from the GIF.
+    /// "shadow" draws a drop shadow with no background; soft/strong darken an area behind.
+    #[serde(default = "d_shadow")]
     pub dim: String,
     /// Number color, "rrggbb".
     #[serde(default = "d_white")]
@@ -65,7 +66,7 @@ pub struct LcdConfig {
 fn d_center() -> String { "center".into() }
 fn d_stacked() -> String { "stacked".into() }
 fn d_medium() -> String { "medium".into() }
-fn d_soft() -> String { "soft".into() }
+fn d_shadow() -> String { "shadow".into() }
 fn d_white() -> String { "ffffff".into() }
 fn d_true() -> bool { true }
 
@@ -86,7 +87,7 @@ impl Default for LcdConfig {
             position: d_center(),
             layout: d_stacked(),
             size: d_medium(),
-            dim: d_soft(),
+            dim: d_shadow(),
             number_color: d_white(),
             show_labels: true,
         }
@@ -113,7 +114,7 @@ pub fn validate(c: &LcdConfig) -> Result<(), String> {
     if !["top", "center", "bottom"].contains(&c.position.as_str())
         || !["stacked", "row"].contains(&c.layout.as_str())
         || !["small", "medium", "large"].contains(&c.size.as_str())
-        || !["none", "soft", "strong"].contains(&c.dim.as_str())
+        || !["none", "shadow", "soft", "strong"].contains(&c.dim.as_str())
     {
         return Err("Unknown layout option".into());
     }
@@ -322,10 +323,21 @@ fn hex(h: &str) -> Rgba<u8> {
     Rgba([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255])
 }
 
-fn draw_centered(img: &mut RgbaImage, font: &FontVec, size: f32, cx: i32, cy: i32, text: &str, color: Rgba<u8>) {
+fn draw_centered(img: &mut RgbaImage, font: &FontVec, size: f32, cx: i32, cy: i32, text: &str, color: Rgba<u8>, shadow: bool) {
     let scale = PxScale::from(size);
     let (w, h) = text_size(scale, font, text);
-    draw_text_mut(img, color, cx - w as i32 / 2, cy - h as i32 / 2, scale, font, text);
+    let (x, y) = (cx - w as i32 / 2, cy - h as i32 / 2);
+    if shadow {
+        // A dark halo: offset copies around the text, strongest down-right.
+        let d = (size / 28.0).round().max(2.0) as i32;
+        let r = (d / 2).max(1);
+        let halo = Rgba([0, 0, 0, 255]);
+        for (ox, oy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            draw_text_mut(img, halo, x + ox * r, y + oy * r, scale, font, text);
+        }
+        draw_text_mut(img, halo, x + d, y + d, scale, font, text);
+    }
+    draw_text_mut(img, color, x, y, scale, font, text);
 }
 
 fn overlay(frame: &mut RgbaImage, font: &FontVec, cfg: &LcdConfig, t: Temps) {
@@ -340,10 +352,11 @@ fn overlay(frame: &mut RgbaImage, font: &FontVec, cfg: &LcdConfig, t: Temps) {
             _ => t.liquid,
         };
         let num = value.map(|v| format!("{}°", v.round() as i64)).unwrap_or_else(|| "--".into());
-        draw_centered(frame, font, slot.big, slot.cx, slot.cy, &num, number);
+        let shadow = cfg.dim == "shadow";
+        draw_centered(frame, font, slot.big, slot.cx, slot.cy, &num, number, shadow);
         if cfg.show_labels {
             let ly = slot.cy + (slot.big * 0.5) as i32 + 6 + (slot.small * 0.5) as i32;
-            draw_centered(frame, font, slot.small, slot.cx, ly, label, accent);
+            draw_centered(frame, font, slot.small, slot.cx, ly, label, accent, shadow);
         }
     }
 }
@@ -604,11 +617,11 @@ mod dump {
         let font = load_font().unwrap();
         let t = Temps { cpu: Some(53.0), gpu: Some(45.0), liquid: Some(33.0) };
         let combos = [
+            ("center", "stacked", "medium", "none", true),
+            ("center", "stacked", "medium", "shadow", true),
             ("center", "stacked", "medium", "soft", true),
-            ("bottom", "row", "medium", "soft", true),
-            ("top", "row", "small", "strong", true),
-            ("bottom", "stacked", "small", "soft", false),
-            ("center", "row", "large", "strong", true),
+            ("bottom", "row", "medium", "shadow", true),
+            ("top", "row", "small", "shadow", true),
         ];
         for (i, (position, layout, size, dim, labels)) in combos.iter().enumerate() {
             let cfg = LcdConfig {
@@ -623,7 +636,7 @@ mod dump {
             };
             let bg = load_background(&bgpath, &cfg).unwrap();
             let png = render_preview(&bg, &font, &cfg, t).unwrap();
-            std::fs::write(format!("{dir}/{i}-{position}-{layout}-{size}.png"), png).unwrap();
+            std::fs::write(format!("{dir}/{i}-{position}-{layout}-{dim}.png"), png).unwrap();
         }
     }
 }

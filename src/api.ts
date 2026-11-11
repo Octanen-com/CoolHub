@@ -254,7 +254,7 @@ export interface LcdConfig {
   position: 'top' | 'center' | 'bottom'
   layout: 'stacked' | 'row'
   size: 'small' | 'medium' | 'large'
-  dim: 'none' | 'soft' | 'strong'
+  dim: 'none' | 'shadow' | 'soft' | 'strong'
   number_color: string
   show_labels: boolean
 }
