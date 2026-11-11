@@ -383,6 +383,42 @@ pub fn render_gif(bg: &Background, font: &FontVec, cfg: &LcdConfig, t: Temps) ->
     Ok(buf)
 }
 
+/// The Kraken's fast image memory is ~2 MB; bigger GIFs take a slow upload
+/// path that can make the LCD flicker. Stay comfortably under it.
+pub const GIF_BUDGET: usize = 1_500_000;
+
+impl Background {
+    /// Drop every other frame, doubling delays so playback speed stays the same.
+    fn thin(&mut self) {
+        let frames = std::mem::take(&mut self.frames);
+        self.frames = frames
+            .chunks(2)
+            .map(|pair| {
+                let ms: u32 = pair
+                    .iter()
+                    .map(|(_, d)| {
+                        let (n, dd) = d.numer_denom_ms();
+                        n / dd.max(1)
+                    })
+                    .sum();
+                (pair[0].0.clone(), Delay::from_numer_denom_ms(ms.max(20), 1))
+            })
+            .collect();
+    }
+}
+
+/// Thin the background until a rendered GIF fits in the Kraken's memory.
+/// Returns the final GIF so callers can use it straight away.
+pub fn fit_to_budget(bg: &mut Background, font: &FontVec, cfg: &LcdConfig, t: Temps) -> Result<Vec<u8>, String> {
+    loop {
+        let gif = render_gif(bg, font, cfg, t)?;
+        if gif.len() <= GIF_BUDGET || bg.frames.len() <= 1 {
+            return Ok(gif);
+        }
+        bg.thin();
+    }
+}
+
 /// First frame with temps as a PNG, for the preview in the UI.
 pub fn render_preview(bg: &Background, font: &FontVec, cfg: &LcdConfig, t: Temps) -> Result<Vec<u8>, String> {
     let mut f = bg.frames[0].0.clone();
@@ -512,32 +548,93 @@ pub async fn run_overlay(http: reqwest::Client, cfg: LcdConfig) {
             return;
         }
     };
-    let mut last: Option<(Option<i64>, Option<i64>, Option<i64>)> = None;
-    loop {
-        match read_temps(&http).await {
-            Ok(t) => {
-                let shown = (
-                    t.cpu.map(|v| v.round() as i64),
-                    t.gpu.map(|v| v.round() as i64),
-                    t.liquid.map(|v| v.round() as i64),
-                );
-                if last != Some(shown) {
-                    let (bg2, font2, cfg2) = (bg.clone(), font.clone(), cfg.clone());
-                    let gif = tokio::task::spawn_blocking(move || render_gif(&bg2, &font2, &cfg2, t)).await;
-                    match gif {
-                        Ok(Ok(bytes)) => match upload(&http, &cfg, bytes, "image/gif", false).await {
-                            Ok(()) => last = Some(shown),
-                            Err(e) => eprintln!("coolhub lcd: {e}"),
-                        },
-                        Ok(Err(e)) => eprintln!("coolhub lcd: {e}"),
-                        Err(e) => eprintln!("coolhub lcd: {e}"),
-                    }
-                }
+    // Fit the GIF to the Kraken's memory once, up front.
+    let mut bg = match Arc::try_unwrap(bg) {
+        Ok(b) => b,
+        Err(_) => return,
+    };
+    let first_temps = read_temps(&http).await.unwrap_or_default();
+    let (bg, first_gif) = {
+        let (font2, cfg2) = (font.clone(), cfg.clone());
+        match tokio::task::spawn_blocking(move || {
+            let gif = fit_to_budget(&mut bg, &font2, &cfg2, first_temps);
+            (bg, gif)
+        })
+        .await
+        {
+            Ok((bg, Ok(gif))) => (Arc::new(bg), gif),
+            Ok((_, Err(e))) => {
+                eprintln!("coolhub lcd: {e}");
+                return;
             }
+            Err(e) => {
+                eprintln!("coolhub lcd: {e}");
+                return;
+            }
+        }
+    };
+
+    let mut shown: Option<Temps> = None;
+    let mut shown_at = std::time::Instant::now();
+    if upload(&http, &cfg, first_gif, "image/gif", false).await.is_ok() {
+        shown = Some(first_temps);
+    }
+
+    loop {
+        tokio::time::sleep(Duration::from_secs(cfg.interval_secs)).await;
+        let t = match read_temps(&http).await {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("coolhub lcd: {e}");
+                continue;
+            }
+        };
+        if !needs_refresh(&cfg, shown, t, shown_at.elapsed()) {
+            continue;
+        }
+        let (bg2, font2, cfg2) = (bg.clone(), font.clone(), cfg.clone());
+        match tokio::task::spawn_blocking(move || render_gif(&bg2, &font2, &cfg2, t)).await {
+            Ok(Ok(bytes)) => match upload(&http, &cfg, bytes, "image/gif", false).await {
+                Ok(()) => {
+                    shown = Some(t);
+                    shown_at = std::time::Instant::now();
+                }
+                Err(e) => eprintln!("coolhub lcd: {e}"),
+            },
+            Ok(Err(e)) => eprintln!("coolhub lcd: {e}"),
             Err(e) => eprintln!("coolhub lcd: {e}"),
         }
-        tokio::time::sleep(Duration::from_secs(cfg.interval_secs)).await;
     }
+}
+
+/// Re-upload only for real changes: a shown number moved by 2 °C or more, or
+/// it has been 30 s and something differs at all. Each upload rewrites the
+/// Kraken's image memory, so small CPU flickers shouldn't trigger one.
+pub fn needs_refresh(cfg: &LcdConfig, shown: Option<Temps>, now: Temps, age: Duration) -> bool {
+    let Some(old) = shown else { return true };
+    let pairs = [
+        (cfg.show_cpu, old.cpu, now.cpu),
+        (cfg.show_gpu, old.gpu, now.gpu),
+        (cfg.show_liquid, old.liquid, now.liquid),
+    ];
+    let mut differs = false;
+    for (on, a, b) in pairs {
+        if !on {
+            continue;
+        }
+        match (a, b) {
+            (Some(a), Some(b)) => {
+                let (a, b) = (a.round(), b.round());
+                if (a - b).abs() >= 2.0 {
+                    return true;
+                }
+                differs |= a != b;
+            }
+            (None, None) => {}
+            _ => return true,
+        }
+    }
+    differs && age >= Duration::from_secs(30)
 }
 
 #[cfg(test)]
@@ -578,6 +675,36 @@ mod tests {
         assert!(gif.starts_with(b"GIF89a"));
         let png = render_preview(&bg, &font, &cfg, t).unwrap();
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
+    fn refresh_hysteresis() {
+        let cfg = LcdConfig { show_liquid: true, ..Default::default() };
+        let t = |c: f64, g: f64, l: f64| Temps { cpu: Some(c), gpu: Some(g), liquid: Some(l) };
+        let s = Duration::from_secs;
+        assert!(needs_refresh(&cfg, None, t(50.0, 45.0, 33.0), s(0)));
+        // 1 °C flicker: wait for the 30 s staleness limit
+        assert!(!needs_refresh(&cfg, Some(t(50.0, 45.0, 33.0)), t(51.0, 45.0, 33.0), s(5)));
+        assert!(needs_refresh(&cfg, Some(t(50.0, 45.0, 33.0)), t(51.0, 45.0, 33.0), s(31)));
+        // 2 °C jump: right away
+        assert!(needs_refresh(&cfg, Some(t(50.0, 45.0, 33.0)), t(52.0, 45.0, 33.0), s(5)));
+        // nothing changed: never
+        assert!(!needs_refresh(&cfg, Some(t(50.2, 45.0, 33.0)), t(49.8, 45.0, 33.0), s(300)));
+        // hidden sensors don't count
+        let cpu_only = LcdConfig { show_gpu: false, ..Default::default() };
+        assert!(!needs_refresh(&cpu_only, Some(t(50.0, 45.0, 33.0)), t(50.0, 60.0, 33.0), s(5)));
+    }
+
+    #[test]
+    fn thinning_keeps_speed() {
+        let frames = (0..5)
+            .map(|_| (RgbaImage::new(4, 4), Delay::from_numer_denom_ms(50, 1)))
+            .collect();
+        let mut bg = Background { frames };
+        bg.thin();
+        assert_eq!(bg.frames.len(), 3);
+        let total: u32 = bg.frames.iter().map(|(_, d)| d.numer_denom_ms().0).sum();
+        assert_eq!(total, 250);
     }
 
     #[test]
@@ -657,7 +784,8 @@ mod timing {
         let bg = load_background(&path, &cfg).unwrap();
         let font = load_font().unwrap();
         let t1 = t0.elapsed();
-        let gif = render_gif(&bg, &font, &cfg, Temps { cpu: Some(50.0), gpu: Some(45.0), liquid: Some(33.0) }).unwrap();
+        let mut bg = bg;
+        let gif = fit_to_budget(&mut bg, &font, &cfg, Temps { cpu: Some(50.0), gpu: Some(45.0), liquid: Some(33.0) }).unwrap();
         println!("frames={} load={:?} render={:?} size={}KB", bg.frames.len(), t1, t0.elapsed() - t1, gif.len() / 1024);
     }
 }

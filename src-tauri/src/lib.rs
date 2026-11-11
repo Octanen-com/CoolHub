@@ -148,10 +148,11 @@ async fn lcd_preview(state: State<'_, Cc>, config: lcd::LcdConfig) -> Result<Str
     let temps = lcd::read_temps(&state.http).await.unwrap_or_default();
     let is_gif = path.to_lowercase().ends_with(".gif");
     let bytes = tokio::task::spawn_blocking(move || {
-        let bg = lcd::load_background(&path, &config)?;
+        let mut bg = lcd::load_background(&path, &config)?;
         let font = lcd::load_font()?;
         if is_gif {
-            lcd::render_gif(&bg, &font, &config, temps)
+            // Same frame thinning the Kraken gets, so the preview is honest.
+            lcd::fit_to_budget(&mut bg, &font, &config, temps)
         } else {
             lcd::render_preview(&bg, &font, &config, temps)
         }
@@ -257,6 +258,8 @@ pub fn run() {
             lcd_task: Mutex::new(None),
             rgb_lock: Mutex::new(()),
         })
+        // Opening Coolhub again (menu, autostart) focuses the running copy.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             cc,
@@ -270,6 +273,11 @@ pub fn run() {
             lcd_apply
         ])
         .setup(|app| {
+            // The window starts invisible; show it unless started at login
+            // with --hidden, in which case Coolhub waits in the tray.
+            if !std::env::args().any(|a| a == "--hidden") {
+                show_main(app.handle());
+            }
             let handle = app.handle();
             let menu = build_menu(handle, &[], None)?;
             TrayIconBuilder::with_id(TRAY_ID)

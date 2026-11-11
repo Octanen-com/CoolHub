@@ -21,6 +21,7 @@ imageproc = { version = "0.27.0", default-features = false, features = ["text"] 
 ab_glyph = "0.2.32"
 tauri-plugin-dialog = "2.8.4"
 base64 = "0.23.1"
+tauri-plugin-single-instance = "2.5.5"
 
 # Image encoding is very slow unoptimized; optimize dependencies even in dev builds.
 [profile.dev.package."*"]
