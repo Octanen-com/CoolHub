@@ -19,8 +19,8 @@ export interface Device {
 }
 export interface StatusSample {
   timestamp: string
-  temps: { name: string; temp: number }[]
-  channels: { name: string; rpm?: number; duty?: number; freq?: number; watts?: number }[]
+  temps?: { name: string; temp: number }[]
+  channels?: { name: string; rpm?: number; duty?: number; freq?: number; watts?: number }[]
 }
 export interface TempSource { temp_name: string; device_uid: string }
 export interface Profile {

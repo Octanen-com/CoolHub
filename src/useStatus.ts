@@ -34,8 +34,8 @@ export function useLive(): Live {
         if (devices.length === 0) devices = await api.devices()
         const status = await api.status()
         for (const [uid, s] of Object.entries(status)) {
-          for (const t of s.temps) push(key(uid, t.name), t.temp)
-          for (const c of s.channels) {
+          for (const t of s.temps ?? []) push(key(uid, t.name), t.temp)
+          for (const c of s.channels ?? []) {
             if (c.duty !== undefined) push(key(uid, c.name + ':duty'), c.duty)
             if (c.rpm !== undefined) push(key(uid, c.name + ':rpm'), c.rpm)
           }
@@ -43,7 +43,8 @@ export function useLive(): Live {
         if (!stop) setLive({ devices, status, history: { ...history.current }, error: null })
       } catch (e) {
         devices = []
-        if (!stop) setLive((l) => ({ ...l, error: String(e) }))
+        const msg = e instanceof Error ? `Coolhub error: ${e.message}` : String(e)
+        if (!stop) setLive((l) => ({ ...l, error: msg }))
       }
     }
 
@@ -60,10 +61,10 @@ export function useLive(): Live {
 
 export function temp(live: Live, uid: string | undefined, name: string): number | undefined {
   if (!uid) return undefined
-  return live.status[uid]?.temps.find((t) => t.name === name)?.temp
+  return live.status[uid]?.temps?.find((t) => t.name === name)?.temp
 }
 
 export function channel(live: Live, uid: string | undefined, name: string) {
   if (!uid) return undefined
-  return live.status[uid]?.channels.find((c) => c.name === name)
+  return live.status[uid]?.channels?.find((c) => c.name === name)
 }

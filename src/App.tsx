@@ -72,9 +72,9 @@ export default function App() {
         </header>
         {live.error && (
           <div className="notice bad">
-            {live.error.includes('token')
-              ? live.error
-              : `Can't reach CoolerControl. Is the coolercontrold service running? (${live.error})`}
+            {live.error.includes('not reachable')
+              ? `Can't reach CoolerControl. Is the coolercontrold service running? (${live.error})`
+              : live.error}
           </div>
         )}
         {page === 'dashboard' && <Dashboard live={live} />}
