@@ -257,6 +257,7 @@ export interface LcdConfig {
   dim: 'none' | 'shadow' | 'soft' | 'strong'
   number_color: string
   show_labels: boolean
+  smooth: boolean
 }
 
 export const lcd = {

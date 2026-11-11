@@ -61,6 +61,10 @@ pub struct LcdConfig {
     pub number_color: String,
     #[serde(default = "d_true")]
     pub show_labels: bool,
+    /// Keep every frame (smooth, uses the Kraken's slower upload path) instead of
+    /// thinning the GIF to fit its ~2 MB fast image memory.
+    #[serde(default = "d_true")]
+    pub smooth: bool,
 }
 
 fn d_center() -> String { "center".into() }
@@ -90,6 +94,7 @@ impl Default for LcdConfig {
             dim: d_shadow(),
             number_color: d_white(),
             show_labels: true,
+            smooth: true,
         }
     }
 }
@@ -383,9 +388,12 @@ pub fn render_gif(bg: &Background, font: &FontVec, cfg: &LcdConfig, t: Temps) ->
     Ok(buf)
 }
 
-/// The Kraken's fast image memory is ~2 MB; bigger GIFs take a slow upload
-/// path that can make the LCD flicker. Stay comfortably under it.
-pub const GIF_BUDGET: usize = 1_500_000;
+/// The Kraken's fast image memory is ~2 MB; bigger GIFs take liquidctl's slower
+/// upload path (normal for GIFs). "Fit" mode stays comfortably under it.
+pub const FIT_BUDGET: usize = 1_500_000;
+/// Smooth mode keeps frames unless the GIF gets unreasonably large
+/// (the Kraken accepts up to ~24 MB; uploads get slow long before that).
+pub const SMOOTH_BUDGET: usize = 8_000_000;
 
 impl Background {
     /// Drop every other frame, doubling delays so playback speed stays the same.
@@ -412,7 +420,8 @@ impl Background {
 pub fn fit_to_budget(bg: &mut Background, font: &FontVec, cfg: &LcdConfig, t: Temps) -> Result<Vec<u8>, String> {
     loop {
         let gif = render_gif(bg, font, cfg, t)?;
-        if gif.len() <= GIF_BUDGET || bg.frames.len() <= 1 {
+        let budget = if cfg.smooth { SMOOTH_BUDGET } else { FIT_BUDGET };
+        if gif.len() <= budget || bg.frames.len() <= 1 {
             return Ok(gif);
         }
         bg.thin();

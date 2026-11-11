@@ -29,6 +29,7 @@ const DEFAULT: LcdConfig = {
   dim: 'shadow',
   number_color: 'ffffff',
   show_labels: true,
+  smooth: true,
 }
 
 function Choice<T extends string>({ label, value, options, onChange }: {
@@ -72,7 +73,7 @@ export function Lcd({ live }: { live: Live }) {
     }
     const t = setTimeout(() => lcd.preview(cfg).then(setPreview).catch((e) => setMsg(String(e))), 250)
     return () => clearTimeout(t)
-  }, [cfg.image, cfg.mode, cfg.show_cpu, cfg.show_gpu, cfg.show_liquid, cfg.accent, cfg.position, cfg.layout, cfg.size, cfg.dim, cfg.number_color, cfg.show_labels])
+  }, [cfg.image, cfg.mode, cfg.show_cpu, cfg.show_gpu, cfg.show_liquid, cfg.accent, cfg.position, cfg.layout, cfg.size, cfg.dim, cfg.number_color, cfg.show_labels, cfg.smooth])
 
   const set = (patch: Partial<LcdConfig>) => setCfg((c) => ({ ...c, ...patch }))
 
@@ -142,6 +143,12 @@ export function Lcd({ live }: { live: Live }) {
               <button className="ghost" onClick={pick}>{cfg.image ? 'Change…' : 'Pick GIF or image…'}</button>
             </div>
             <p className="muted small">Square GIFs look best. Long GIFs are trimmed to 40 frames for the overlay.</p>
+            {cfg.mode === 'overlay' && (
+              <label className="toggle small">
+                <input type="checkbox" checked={!cfg.smooth} onChange={(e) => set({ smooth: !e.target.checked })} />
+                Fit in the Kraken’s fast memory (fewer frames — only if CoolerControl warns about LCD flicker)
+              </label>
+            )}
           </Card>
         )}
 
