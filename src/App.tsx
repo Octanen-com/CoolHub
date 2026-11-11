@@ -6,7 +6,6 @@ import { Dashboard } from './pages/Dashboard'
 import { Lcd } from './pages/Lcd'
 import { Lighting } from './pages/Lighting'
 import { Presets } from './pages/Presets'
-import { useGpuHealth } from './useGpuHealth'
 import { useLive } from './useStatus'
 
 type Page = 'dashboard' | 'cooling' | 'presets' | 'lighting' | 'lcd'
@@ -21,7 +20,6 @@ const NAV: { id: Page; label: string; icon: string; soon?: boolean }[] = [
 
 export default function App() {
   const live = useLive()
-  const gpuHealth = useGpuHealth(live)
   const [page, setPage] = useState<Page>('dashboard')
   const [modeName, setModeName] = useState<string | null>(null)
   const [refresh, setRefresh] = useState(0)
@@ -81,7 +79,7 @@ export default function App() {
               : live.error}
           </div>
         )}
-        {page === 'dashboard' && <Dashboard live={live} gpuHealth={gpuHealth} />}
+        {page === 'dashboard' && <Dashboard live={live} />}
         {page === 'cooling' && <Cooling key={refresh} live={live} />}
         {page === 'presets' && <Presets onChanged={() => setRefresh((r) => r + 1)} />}
         {page === 'lighting' && <Lighting />}

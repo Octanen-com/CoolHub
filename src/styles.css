@@ -162,9 +162,3 @@ b { font-weight: 600; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(5, 4, 8, 0.72); display: grid; place-items: center; padding: 20px; }
 .modal { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 20px 60px #000a; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px); overflow: auto; }
 .modal-head h2 { margin: 0 0 4px; font-size: 18px; }
-
-/* GPU health */
-.span-wide { grid-column: 1 / -1; display: grid; }
-.health-grid { display: grid; grid-template-columns: 1.2fr 1fr 1fr 0.8fr; gap: 6px 14px; font-size: 13px; }
-.health-grid > span:first-child, .health-grid > span:nth-child(4n+1) { color: var(--muted); }
-.health-grid b { font-variant-numeric: tabular-nums; }
